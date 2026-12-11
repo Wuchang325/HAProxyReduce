@@ -7,6 +7,10 @@
   "authors": ["Wuchang325"],
   "dependencies": [
     {
+      "id": "packetevents",
+      "optional": false
+    },
+    {
       "id": "sonar",
       "optional": true
     }

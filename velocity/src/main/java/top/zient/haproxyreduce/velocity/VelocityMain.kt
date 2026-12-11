@@ -11,13 +11,14 @@ import com.velocitypowered.api.plugin.annotation.DataDirectory
 import com.velocitypowered.api.proxy.ProxyServer
 import com.velocitypowered.api.scheduler.ScheduledTask
 import io.netty.channel.Channel
-import io.netty.channel.ChannelInitializer
 import org.bstats.velocity.Metrics.Factory
 import org.slf4j.Logger
 import top.zient.haproxyreduce.api.HAProxyReduceAPIImpl
 import top.zient.haproxyreduce.common.Config
+import top.zient.haproxyreduce.common.HAProxyDetector
 import top.zient.haproxyreduce.common.LogMessages
 import top.zient.haproxyreduce.common.MetricsId
+import top.zient.haproxyreduce.common.PEHook
 import top.zient.haproxyreduce.common.ProxyAccessControl
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
@@ -37,7 +38,7 @@ class VelocityMain @Inject constructor(
     private val pluginContainer: PluginContainer
 ) {
     private lateinit var api: HAProxyReduceAPIImpl
-    private var restoreInitializer: (() -> Unit)? = null
+    private var peListener: com.github.retrooper.packetevents.event.PacketListenerCommon? = null
     private var cleanupTask: ScheduledTask? = null
     private val registeredCommands = mutableListOf<CommandMeta>()
     @Volatile private var running = false
@@ -45,7 +46,6 @@ class VelocityMain @Inject constructor(
     @Subscribe
     fun onProxyInitialization(event: ProxyInitializeEvent) {
         try {
-            check(isProxyEnabled()) { "请在 velocity.toml 中启用 proxy-protocol" }
             val configPath = dataDirectory.resolve("config.yml")
             api = HAProxyReduceAPIImpl.create(configPath, Config.load(configPath), logger)
             inject()
@@ -69,6 +69,38 @@ class VelocityMain @Inject constructor(
         } catch (e: Exception) {
             shutdown()
             logger.error(LogMessages.INITIALIZATION_FAILED, e)
+        }
+    }
+
+    /**
+     * PE UserConnectEvent 注入：每个新连接在 init 期 addFirst detector（spike 实测位于 index 0，
+     * 先于一切 handler 收到首字节）。不再包装 ServerChannelInitializer，也不再要求
+     * velocity.toml 启用 proxy-protocol（检测由本插件全权负责）。
+     */
+    private fun inject() {
+        val recorder = VelocityConnectionRecorder(logger, api::getConfig)
+        peListener = PEHook.registerUserConnect { channel ->
+            if (!channel.isActive || channel.eventLoop().inEventLoop().not()) {
+                if (!channel.isActive) return@registerUserConnect
+                channel.eventLoop().execute { injectDetector(channel, recorder) }
+                return@registerUserConnect
+            }
+            injectDetector(channel, recorder)
+        }
+        logger.info(LogMessages.PE_LISTENER_REGISTERED)
+    }
+
+    private fun injectDetector(channel: Channel, recorder: VelocityConnectionRecorder) {
+        if (!channel.isOpen || channel.pipeline().get("haproxy-detector") != null) return
+        try {
+            channel.pipeline().addFirst(
+                "haproxy-detector",
+                HAProxyDetector(logger, api::getConfig) { header ->
+                    recorder.onHeaderParsed(channel.remoteAddress()?.toString() ?: "unknown", header)
+                }
+            )
+        } catch (e: Exception) {
+            logger.warn(LogMessages.CHANNEL_INJECTION_FAILED, e)
         }
     }
 
@@ -97,43 +129,17 @@ class VelocityMain @Inject constructor(
         running = false
         cleanupTask?.cancel()
         cleanupTask = null
-        try {
-            restoreInitializer?.invoke()
-        } catch (e: Exception) {
-            logger.warn("恢复 Velocity 通道初始化器失败", e)
-        } finally {
-            restoreInitializer = null
+        peListener?.let {
+            try {
+                PEHook.unregister(it)
+            } catch (e: Exception) {
+                logger.warn(LogMessages.PE_LISTENER_UNREGISTER_FAILED, e)
+            }
         }
+        peListener = null
         registeredCommands.forEach(server.commandManager::unregister)
         registeredCommands.clear()
         ConnectionTracker.clear()
         if (::api.isInitialized) HAProxyReduceAPIImpl.destroy()
-    }
-
-    private fun isProxyEnabled(): Boolean = try {
-        val configuration = server.configuration
-        configuration.javaClass.getMethod("isProxyProtocol").invoke(configuration) as Boolean
-    } catch (e: Exception) {
-        logger.warn(LogMessages.PROXY_PROTOCOL_DETECTION_FAILED, e)
-        false
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun inject() {
-        val type = Class.forName("com.velocitypowered.proxy.network.ConnectionManager")
-        val field = server.javaClass.declaredFields.firstOrNull { it.type == type }
-            ?: error("找不到 Velocity ConnectionManager")
-        field.isAccessible = true
-        val manager = field.get(server)
-        val holder = type.getMethod("getServerChannelInitializer").invoke(manager)
-        val original = holder.javaClass.getMethod("get").invoke(holder) as ChannelInitializer<Channel>
-        val replacement = DetectorInitializer(logger, api::getConfig, original)
-        val setter = holder.javaClass.getMethod("set", ChannelInitializer::class.java)
-        setter.invoke(holder, replacement)
-        restoreInitializer = {
-            // 避免覆盖其他插件在我们之后安装的初始化器。
-            if (holder.javaClass.getMethod("get").invoke(holder) === replacement) setter.invoke(holder, original)
-        }
-        logger.info(LogMessages.CHANNEL_INITIALIZER_INJECTED_SUCCESS)
     }
 }

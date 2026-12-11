@@ -6,6 +6,7 @@ plugins {
 val nettyVersion: String = findProperty("nettyVersion") as String? ?: "4.1.79.Final"
 val snakeYamlVersion: String = findProperty("snakeyamlVersion") as String? ?: "2.2"
 val bstatsVelocityVersion: String = findProperty("bstatsVelocityVersion") as String? ?: "3.0.2"
+val packetEventsVersion: String = findProperty("packetEventsVersion") as String? ?: "2.15.0"
 val releaseBuild: Boolean = findProperty("releaseBuild")?.toString()?.toBoolean() ?: true
 // velocityApiVersion（release）/ velocitySnapshotApiVersion（snapshot）/ velocityNextApiVersion（兼容性验证矩阵，
 // 传 -PvelocityVerificationApi=4.3.1 时启用 JDK 25 工具链编译）。
@@ -17,15 +18,18 @@ val pluginName = project.name
 
 repositories {
    mavenCentral()
+   maven("https://maven.aliyun.com/repository/public")
    maven("https://repo.papermc.io/repository/maven-public/")
+   maven("https://repo.codemc.io/repository/maven-releases/")
    maven("https://plugins.gradle.org/m2/")
 }
 
 dependencies {
    implementation(project(":common"))
    compileOnly("com.velocitypowered:velocity-api:$velocityApiVersion")
+   compileOnly("com.github.retrooper:packetevents-velocity:$packetEventsVersion") { isTransitive = false }
+   compileOnly("com.github.retrooper:packetevents-api:$packetEventsVersion")
    compileOnly("io.netty:netty-codec:$nettyVersion")
-   compileOnly("io.netty:netty-codec-haproxy:$nettyVersion")
    implementation("org.yaml:snakeyaml:$snakeYamlVersion")
    implementation("org.bstats:bstats-velocity:$bstatsVelocityVersion")
    implementation(kotlin("stdlib"))
