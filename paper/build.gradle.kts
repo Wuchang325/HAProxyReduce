@@ -6,8 +6,8 @@ plugins {
 val nettyVersion: String = findProperty("nettyVersion") as String? ?: "4.1.79.Final"
 val paperApiVersion: String = findProperty("paperApiVersion") as String? ?: "1.20.1-R0.1-SNAPSHOT"
 val snakeYamlVersion: String = property("snakeyamlVersion").toString()
-val protocolLibVersion: String = findProperty("protocolLibVersion") as String? ?: "5.4.0"
 val bstatsBukkitVersion: String = findProperty("bstatsBukkitVersion") as String? ?: "3.0.2"
+val packetEventsVersion: String = findProperty("packetEventsVersion") as String? ?: "2.15.0"
 val pluginVersion = project.version.toString()
 
 dependencies {
@@ -15,9 +15,9 @@ dependencies {
     implementation(project(":common"))
 
     compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
-    compileOnly("net.dmulloy2:ProtocolLib:$protocolLibVersion") { isTransitive = false }
+    compileOnly("com.github.retrooper:packetevents-spigot:$packetEventsVersion") { isTransitive = false }
+    compileOnly("com.github.retrooper:packetevents-api:$packetEventsVersion")
     compileOnly("io.netty:netty-codec:$nettyVersion")
-    compileOnly("io.netty:netty-codec-haproxy:$nettyVersion")
     implementation("org.bstats:bstats-bukkit:$bstatsBukkitVersion")
     implementation(kotlin("stdlib-jdk8"))
     implementation("org.yaml:snakeyaml:$snakeYamlVersion")
@@ -41,7 +41,7 @@ tasks {
     processResources {
         inputs.property("pluginVersion", pluginVersion)
         filteringCharset = "UTF-8"
-        filesMatching("paper-plugin.yml") {
+        filesMatching("plugin.yml") {
             filter<org.apache.tools.ant.filters.FixCrLfFilter>()
             expand(mapOf("version" to pluginVersion))
         }
@@ -54,9 +54,9 @@ tasks {
 
 repositories {
     mavenCentral()
+    maven("https://maven.aliyun.com/repository/public")
     maven("https://repo.papermc.io/repository/maven-public/") // 包含Bukkit和Paper依赖
-    maven("https://hub.spigotmc.org/nexus/content/repositories/snapshots/")
-    maven("https://repo.dmulloy2.net/repository/public/")
+    maven("https://repo.codemc.io/repository/maven-releases/")
 }
 
 kotlin {

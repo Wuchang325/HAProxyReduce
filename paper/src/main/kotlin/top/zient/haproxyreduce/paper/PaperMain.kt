@@ -1,39 +1,33 @@
 package top.zient.haproxyreduce.paper
 
-import com.comphenix.protocol.ProtocolLibrary
-import com.comphenix.protocol.reflect.FuzzyReflection
 import io.netty.channel.Channel
-import io.netty.channel.ChannelHandler
-import io.netty.channel.ChannelInboundHandler
-import io.netty.channel.ChannelPipeline
-import io.netty.handler.codec.haproxy.HAProxyMessageDecoder
 import org.bstats.bukkit.Metrics
 import org.bukkit.plugin.java.JavaPlugin
 import org.slf4j.LoggerFactory
 import top.zient.haproxyreduce.api.HAProxyReduceAPIImpl
 import top.zient.haproxyreduce.common.Config
-import top.zient.haproxyreduce.common.ChannelActivationInterceptor
 import top.zient.haproxyreduce.common.LogMessages
 import top.zient.haproxyreduce.common.MetricsId
+import top.zient.haproxyreduce.common.PEHook
 import top.zient.haproxyreduce.common.ProxyAccessControl
-import java.lang.reflect.Field
-import java.nio.file.Files
 
+/**
+ * Paper/Folia 入口（v4.0.0）：
+ * - 移除 ProtocolLib 依赖与 ChannelActivationInterceptor 反射链；
+ * - 注入点改为 PacketEvents UserConnectEvent（depend: [packetevents] 保证 PE 先启用）；
+ * - 描述文件改 legacy plugin.yml（paper-plugin.yml 不支持 depend 语义的 PE 时序保证，且
+ *   spike 已验证 legacy 形态在 Paper 26.4 正常加载）。
+ */
 class PaperMain : JavaPlugin() {
     private val log = LoggerFactory.getLogger("HAProxyReduce")
     private lateinit var api: HAProxyReduceAPIImpl
     private var commands: PaperCommands? = null
-    private var handlerField: Field? = null
-    private var injectorInitializer: ChannelInboundHandler? = null
-    private var originalHandler: ChannelInboundHandler? = null
-    private var injectedHandler: ChannelInboundHandler? = null
+    private var peListener: com.github.retrooper.packetevents.event.PacketListenerCommon? = null
 
     override fun onEnable() {
         try {
             val serverType = detectServerType()
             check(serverType != "Unknown") { "仅支持 Paper 和 Folia" }
-            check(isProxyProtocolEnabled()) { "请在 paper-global.yml 中启用 proxies.proxy-protocol" }
-            check(server.pluginManager.getPlugin("ProtocolLib")?.isEnabled == true) { "请安装并启用 ProtocolLib" }
             val configPath = dataFolder.toPath().resolve("config.yml")
             api = HAProxyReduceAPIImpl.create(configPath, Config.load(configPath), log)
             inject()
@@ -53,25 +47,6 @@ class PaperMain : JavaPlugin() {
         }
     }
 
-    private fun isProxyProtocolEnabled(): Boolean = try {
-        val type = Class.forName("io.papermc.paper.configuration.GlobalConfiguration")
-        val global = type.getMethod("get").invoke(null)
-        val proxies = type.getDeclaredField("proxies").apply { isAccessible = true }.get(global)
-        proxies.javaClass.getDeclaredField("proxyProtocol").apply { isAccessible = true }.getBoolean(proxies)
-    } catch (e: ReflectiveOperationException) {
-        log.warn(LogMessages.PROXY_PROTOCOL_DETECTION_FAILED, e)
-        // 使用 YAML 结构读取，避免注释或其他同名配置造成误判。
-        val root = dataFolder.toPath().toAbsolutePath().parent.parent.resolve("config")
-        listOf("paper-global.yml", "folia-global.yml").any { name ->
-            val path = root.resolve(name)
-            if (!Files.exists(path)) false else {
-                val yaml = org.yaml.snakeyaml.Yaml(org.yaml.snakeyaml.constructor.SafeConstructor(org.yaml.snakeyaml.LoaderOptions()))
-                val values = Files.newBufferedReader(path).use { yaml.load<Map<*, *>>(it) }
-                (values?.get("proxies") as? Map<*, *>)?.get("proxy-protocol") == true
-            }
-        }
-    }
-
     private fun detectServerType(): String = when {
         classExists("io.papermc.paper.threadedregions.RegionizedServer") -> "Folia"
         classExists("io.papermc.paper.configuration.GlobalConfiguration") -> "Paper"
@@ -83,74 +58,42 @@ class PaperMain : JavaPlugin() {
         true
     } catch (_: ClassNotFoundException) { false }
 
+    /** PE UserConnectEvent 注入：新连接 init 期 addFirst detector（先于一切 handler）。 */
     private fun inject() {
-        val managerType = Class.forName("com.comphenix.protocol.injector.netty.manager.NetworkManagerInjector")
-        val initializerType = Class.forName("com.comphenix.protocol.injector.netty.manager.InjectionChannelInitializer")
-        val protocolManager = ProtocolLibrary.getProtocolManager()
-        val managerField = FuzzyReflection.fromObject(protocolManager, true).getFieldByType("networkManagerInjector", managerType)
-        managerField.isAccessible = true
-        val manager = managerField.get(protocolManager)
-        val initializerField = FuzzyReflection.fromClass(managerType, true).getFieldByType("pipelineInjectorHandler", initializerType)
-        initializerField.isAccessible = true
-        val initializer = initializerField.get(manager) as ChannelInboundHandler
-        val field = FuzzyReflection.fromClass(initializerType, true).getFieldByType("handler", ChannelInboundHandler::class.java)
-        field.isAccessible = true
-        val original = field.get(initializer) as ChannelInboundHandler
-        val replacement = ChannelActivationInterceptor(original, ::doInject)
-        handlerField = field
-        injectorInitializer = initializer
-        originalHandler = original
-        injectedHandler = replacement
-        field.set(initializer, replacement)
-        log.info(LogMessages.CHANNEL_INJECTION_SUCCESS)
+        peListener = PEHook.registerUserConnect { channel -> injectDetector(channel) }
+        log.info(LogMessages.PE_LISTENER_REGISTERED)
     }
 
-    private fun doInject(channel: Channel) {
-        if (!channel.eventLoop().inEventLoop()) {
-            channel.eventLoop().execute { doInject(channel) }
-            return
-        }
+    private fun injectDetector(channel: Channel) {
         if (!channel.isOpen || channel.pipeline().get("haproxy-detector") != null) return
         try {
-            val pipeline = channel.pipeline()
-            val detector = PaperDetectorHandler(log, api::getConfig)
-            val decoder = pipeline.get(HAProxyMessageDecoder::class.java)
-            if (decoder != null) pipeline.replace(decoder, "haproxy-detector", detector)
-            else if (pipeline.get("timeout") != null) pipeline.addAfter("timeout", "haproxy-detector", detector)
-            else pipeline.addFirst("haproxy-detector", detector)
-        } catch (e: Exception) {
-            log.warn(LogMessages.CHANNEL_INJECTION_FAILED, e)
-            channel.close()
-        }
-    }
-
-    private fun uninject() {
-        try {
-            val field = handlerField
-            val initializer = injectorInitializer
-            if (field != null && initializer != null && field.get(initializer) === injectedHandler) {
-                field.set(initializer, originalHandler)
+            val detector = PaperDetectorFactory.create(log, api::getConfig, channel.remoteAddress()?.toString() ?: "unknown")
+            if (channel.eventLoop().inEventLoop()) {
+                channel.pipeline().addFirst("haproxy-detector", detector)
+            } else {
+                channel.eventLoop().execute {
+                    if (channel.isOpen && channel.pipeline().get("haproxy-detector") == null) {
+                        channel.pipeline().addFirst("haproxy-detector", detector)
+                    }
+                }
             }
         } catch (e: Exception) {
-            log.warn("恢复 Paper 通道处理器失败", e)
-        } finally {
-            handlerField = null
-            injectorInitializer = null
-            originalHandler = null
-            injectedHandler = null
+            log.warn(LogMessages.CHANNEL_INJECTION_FAILED, e)
         }
     }
 
     override fun onDisable() {
-        uninject()
+        peListener?.let {
+            try {
+                PEHook.unregister(it)
+            } catch (e: Exception) {
+                log.warn(LogMessages.PE_LISTENER_UNREGISTER_FAILED, e)
+            }
+        }
+        peListener = null
         commands?.close()
         commands = null
         if (::api.isInitialized) HAProxyReduceAPIImpl.destroy()
         log.info(LogMessages.PLUGIN_DISABLED)
-    }
-
-    companion object {
-        fun getNetworkManager(pipeline: ChannelPipeline): ChannelHandler? =
-            pipeline.get("packet_handler") ?: pipeline.get("network_manager")
     }
 }
