@@ -12,15 +12,15 @@ interface HAProxyReduceAPI {
 
     /**
      * 检查地址是否应该解析HAProxy协议
-     * @param address 客户端地址
-     * @return true表示应该解析协议，false表示使用原始IP
+     * @param address TCP 连接的远端地址（代理来源）
+     * @return true表示信任代理头，false表示不信任该来源发送的代理头
      */
     fun shouldParseHAProxy(address: SocketAddress?): Boolean
 
     /**
-     * 检查地址是否被允许连接
+     * 检查地址是否为受信任的代理来源（不限制普通直连）
      * @param address 客户端地址
-     * @return true表示允许，false表示拒绝
+     * @return true表示信任代理头，false表示拒绝该来源发送的代理头
      */
     fun isAllowed(address: SocketAddress?): Boolean
 

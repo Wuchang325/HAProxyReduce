@@ -1,35 +1,35 @@
 package top.zient.haproxyreduce.paper
 
 import org.bukkit.command.Command
-import org.bukkit.command.CommandExecutor
 import org.bukkit.command.CommandSender
-import top.zient.haproxyreduce.api.HAProxyReduceAPI
+import org.bukkit.command.PluginIdentifiableCommand
+import org.bukkit.plugin.Plugin
+import top.zient.haproxyreduce.common.CommandService
 
-class PaperCommands(private val plugin: PaperMain) : CommandExecutor {
-    override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<String>): Boolean {
-        when (command.name.lowercase()) {
-            "haproxyreload" -> {
-                if (!sender.hasPermission("haproxyreduce.reload")) {
-                    sender.sendMessage("§c没有权限执行此命令")
-                    return true
-                }
-                val api = HAProxyReduceAPI.getInstance()
-                val ok = api?.reloadConfig() ?: false
-                sender.sendMessage(if (ok) "§a配置重载成功" else "§c配置重载失败")
-                return true
+/** Paper 插件的描述文件不注册 commands，直接使用平台 CommandMap。 */
+class PaperCommands(private val plugin: PaperMain) : AutoCloseable {
+    private val commands = listOf(CommandService.RELOAD, CommandService.STATUS).map { name ->
+        object : Command(name), PluginIdentifiableCommand {
+            init {
+                permission = CommandService.permission(name)
+                description = if (name == CommandService.RELOAD) "重载 HAProxyReduce 配置" else "查看 HAProxyReduce 状态"
+                usage = "/$name"
             }
-            "haproxystatus" -> {
-                if (!sender.hasPermission("haproxyreduce.status")) {
-                    sender.sendMessage("§c没有权限执行此命令")
-                    return true
-                }
-                val api = HAProxyReduceAPI.getInstance()
-                val whitelist = api?.getWhitelist() ?: emptyList()
-                val blacklist = api?.getBlacklist() ?: emptyList()
-                sender.sendMessage("§6HAProxyReduce 状态： 白名单=${whitelist.size} 黑名单=${blacklist.size}")
+            override fun getPlugin(): Plugin = this@PaperCommands.plugin
+            override fun execute(sender: CommandSender, commandLabel: String, args: Array<String>): Boolean {
+                if (testPermission(sender)) sender.sendMessage(CommandService.execute(name))
                 return true
             }
         }
-        return false
+    }
+
+    fun register() {
+        commands.forEach { plugin.server.commandMap.register("haproxyreduce", it) }
+    }
+
+    override fun close() {
+        val map = plugin.server.commandMap
+        map.knownCommands.entries.removeIf { it.value in commands }
+        commands.forEach { it.unregister(map) }
     }
 }

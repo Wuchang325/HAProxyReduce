@@ -20,7 +20,7 @@ object LogMessages {
     const val SERVER_STARTUP_COMPLETE = "服务器启动完成，HAProxyReduce 运行中"
 
     // 连接相关
-    const val CONNECTION_ASSOCIATED = "连接已关联: {} -> {}"
+    const val CONNECTION_ASSOCIATED = "连接已关联: {} ({} -> {})"
     const val PLAYER_CONNECTED_DIRECT = "玩家直接连接: {} ({})"
     const val PLAYER_DISCONNECTED = "玩家已断开连接: {}"
     const val LOGIN_LISTENER_REGISTERED = "登录监听器已注册"
@@ -60,6 +60,7 @@ object LogMessages {
     const val PROXY_CONNECTION_NOT_WHITELISTED = "代理连接未在白名单中: {}"
     const val HAPROXY_PROTOCOL_ENABLED = "HAProxy 协议已启用：{}"
     const val PROXY_DETECTION_EXCEPTION = "HAProxy 协议检测异常"
+    const val DETECTION_TIMEOUT = "协议探测等待字节数不足且对端停止发送，关闭连接: {}"
 
     // 错误相关
     const val PROXY_PROTOCOL_DETECTION_FAILED = "检测 proxy-protocol 配置失败，尝试备用方法"

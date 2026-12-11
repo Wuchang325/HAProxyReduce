@@ -1,4 +1,5 @@
-import org.slf4j.Logger
+package top.zient.haproxyreduce.velocity
+
 import org.slf4j.LoggerFactory
 import top.zient.haproxyreduce.common.LogMessages
 import java.util.UUID
@@ -7,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 object ConnectionTracker {
     private val pendingConnections = ConcurrentHashMap<String, ConnectionInfo>()
     private val playerConnections = ConcurrentHashMap<UUID, ConnectionInfo>()
-    private val logger: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger("HAProxyReduce")
+    private val logger = LoggerFactory.getLogger("HAProxyReduce")
 
     data class ConnectionInfo(
         val realAddr: String,
@@ -25,13 +26,22 @@ object ConnectionTracker {
     }
 
     /**
-     * 通过 UUID 关联并输出
+     * 通过 UUID 关联并输出。回退匹配使用原子 removeIf 防止并发下两连接命中同一条记录。
      */
     fun associateAndLog(playerUUID: UUID, username: String, channelAddr: String): ConnectionInfo? {
-        val info = pendingConnections.remove(channelAddr)
-            ?: pendingConnections.values.find {
-                channelAddr.contains(it.realAddr.split(":")[0])
+        val direct = pendingConnections.remove(channelAddr)
+        val info = direct ?: run {
+            val localAddr = channelAddr.substringAfter('/')
+            // 原子移除第一条 realAddr 匹配的记录，避免 firstOrNull + remove 两步竞态。
+            var found: ConnectionInfo? = null
+            pendingConnections.entries.removeIf { (_, value) ->
+                if (found == null && value.realAddr == localAddr) {
+                    found = value
+                    true
+                } else false
             }
+            found
+        }
 
         if (info != null) {
             playerConnections[playerUUID] = info
@@ -48,6 +58,11 @@ object ConnectionTracker {
      */
     fun removePlayer(playerUUID: UUID) {
         playerConnections.remove(playerUUID)
+    }
+
+    fun clear() {
+        pendingConnections.clear()
+        playerConnections.clear()
     }
 
     /**

@@ -1,0 +1,10 @@
+# 统一换行与编码处理，防止 Windows 环境把 CRLF/UTF-8 BOM 混进构建资源
+* text=auto eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.kt text eol=lf
+*.java text eol=lf
+*.kts text eol=lf
+*.properties text eol=lf
+*.jar binary
+*.png binary

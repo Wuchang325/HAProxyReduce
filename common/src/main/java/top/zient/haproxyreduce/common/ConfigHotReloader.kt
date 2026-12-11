@@ -1,114 +1,66 @@
 package top.zient.haproxyreduce.common
 
 import org.slf4j.Logger
-import java.nio.file.*
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import kotlin.io.path.exists
-import kotlin.io.path.getLastModifiedTime
 
-/**
- * 配置热重载管理器
- */
+/** 自动检查只调用统一重载入口；失败时保留文件标记，下一次继续尝试。 */
 class ConfigHotReloader(
     private val configPath: Path,
     private val logger: Logger,
-    private val onConfigReload: (Config) -> Unit
-) {
-    private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "HAProxyReduce-Config-Reloader").apply {
-            isDaemon = true
-        }
+    private val reload: () -> Boolean
+) : AutoCloseable {
+    private val executor = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "HAProxyReduce-Config-Reloader").apply { isDaemon = true }
     }
+    private var task: ScheduledFuture<*>? = null
+    private var settings: Config.HotReloadConfig? = null
+    @Volatile private var lastFingerprint: String? = null
 
-    private var lastModified: Long = 0
-    private var isRunning = false
-
-    /**
-     * 启动热重载
-     */
+    @Synchronized
     fun start(config: Config) {
-        if (isRunning) return
-
-        if (!config.hotReload.enabled) {
-            logger.info(LogMessages.HOT_RELOAD_DISABLED)
-            return
-        }
-
-        updateLastModified()
-        isRunning = true
-
-        executor.scheduleWithFixedDelay(
-            { checkAndReload() },
-            config.hotReload.checkInterval.toLong(),
-            config.hotReload.checkInterval.toLong(),
-            TimeUnit.SECONDS
-        )
-
-        logger.info(LogMessages.HOT_RELOAD_ENABLED, config.hotReload.checkInterval)
+        check(!executor.isShutdown) { "配置热重载器已关闭" }
+        if (settings == config.hotReload) return
+        task?.cancel(false)
+        settings = config.hotReload
+        // 不在 start 时预记指纹：首个检查周期会与 null 比对，启动前写入的改动也能被发现。
+        task = if (config.hotReload.enabled) {
+            val interval = config.hotReload.checkInterval.toLong()
+            executor.scheduleWithFixedDelay({ checkNow() }, interval, interval, TimeUnit.SECONDS)
+        } else null
+        if (config.hotReload.enabled) logger.info(LogMessages.HOT_RELOAD_ENABLED, config.hotReload.checkInterval)
+        else logger.info(LogMessages.HOT_RELOAD_DISABLED)
     }
 
-    /**
-     * 停止热重载
-     */
+    fun markReloaded(fingerprint: String = Config.fingerprint(configPath)) {
+        lastFingerprint = fingerprint
+    }
+
+    fun checkNow(): Boolean = try {
+        if (!Files.exists(configPath)) {
+            logger.warn(LogMessages.CONFIG_FILE_NOT_EXISTS, configPath)
+            false
+        } else {
+            val fingerprint = Config.fingerprint(configPath)
+            if (fingerprint != lastFingerprint && reload()) {
+                lastFingerprint = fingerprint
+                true
+            } else false
+        }
+    } catch (e: Exception) {
+        logger.error(LogMessages.CONFIG_RELOAD_FAILED, e)
+        false
+    }
+
+    @Synchronized
     fun stop() {
-        if (!isRunning) return
-
-        isRunning = false
-        executor.shutdown()
-        try {
-            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
-                executor.shutdownNow()
-            }
-        } catch (e: InterruptedException) {
-            executor.shutdownNow()
-            Thread.currentThread().interrupt()
-        }
-
-        logger.info(LogMessages.HOT_RELOAD_STOPPED)
+        task?.cancel(false)
+        task = null
+        executor.shutdownNow()
     }
 
-    /**
-     * 手动触发重载检查
-     */
-    fun checkNow(): Boolean {
-        return checkAndReload()
-    }
-
-    private fun checkAndReload(): Boolean {
-        if (!isRunning) return false
-
-        try {
-            if (!configPath.exists()) {
-                logger.warn(LogMessages.CONFIG_FILE_NOT_EXISTS, configPath)
-                return false
-            }
-
-            val currentModified = configPath.getLastModifiedTime().toMillis()
-            if (currentModified > lastModified) {
-                logger.info(LogMessages.CONFIG_CHANGE_DETECTED)
-                lastModified = currentModified
-
-                val newConfig = Config.load(configPath)
-                onConfigReload(newConfig)
-                logger.info(LogMessages.CONFIG_RELOAD_COMPLETE)
-                return true
-            }
-        } catch (e: Exception) {
-            logger.error(LogMessages.CONFIG_RELOAD_FAILED, e)
-        }
-
-        return false
-    }
-
-    private fun updateLastModified() {
-        try {
-            if (configPath.exists()) {
-                lastModified = configPath.getLastModifiedTime().toMillis()
-            }
-        } catch (e: Exception) {
-            logger.warn(LogMessages.FILE_MODIFICATION_TIME_ERROR, e)
-        }
-    }
+    override fun close() = stop()
 }

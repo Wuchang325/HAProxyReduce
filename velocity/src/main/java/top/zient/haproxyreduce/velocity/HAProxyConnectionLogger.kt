@@ -5,11 +5,13 @@ import io.netty.channel.ChannelInboundHandlerAdapter
 import io.netty.handler.codec.haproxy.HAProxyMessage
 import org.slf4j.Logger
 import top.zient.haproxyreduce.common.LogMessages
+import top.zient.haproxyreduce.common.Config
+import java.net.InetSocketAddress
 
 /**
  * 记录玩家连接信息到 ConnectionTracker
  */
-class HAProxyConnectionLogger(private val logger: Logger) : ChannelInboundHandlerAdapter() {
+class HAProxyConnectionLogger(private val logger: Logger, private val configProvider: () -> Config) : ChannelInboundHandlerAdapter() {
 
     override fun channelRead(ctx: ChannelHandlerContext, msg: Any) {
         if (msg is HAProxyMessage) {
@@ -18,14 +20,14 @@ class HAProxyConnectionLogger(private val logger: Logger) : ChannelInboundHandle
 
             val proxyChannelAddr = ctx.channel().remoteAddress()?.toString() ?: "unknown"
             val frpcAddr = proxyChannelAddr.removePrefix("/")
-            ConnectionTracker.recordConnection(
+            if (sourceAddress != null) ConnectionTracker.recordConnection(
                 channelAddr = proxyChannelAddr,
-                realAddr = "$sourceAddress:$sourcePort",
+                realAddr = InetSocketAddress(sourceAddress, sourcePort).toString().substringAfter('/'),
                 frpcAddr = frpcAddr
             )
 
-            if (logger.isDebugEnabled) {
-                logger.debug(LogMessages.CONNECTION_RECORDED, sourceAddress, sourcePort, frpcAddr, proxyChannelAddr)
+            if (configProvider().logging.debug) {
+                logger.info(LogMessages.CONNECTION_RECORDED, sourceAddress, sourcePort, frpcAddr, proxyChannelAddr)
             }
         }
 

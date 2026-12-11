@@ -1,14 +1,17 @@
 package top.zient.haproxyreduce.common
 
+import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.HexFormat
 
-/**
- * HAProxyReduce 主配置类
- */
 data class Config(
     val whitelist: WhitelistConfig = WhitelistConfig(),
     val blacklist: BlacklistConfig = BlacklistConfig(),
@@ -17,157 +20,180 @@ data class Config(
     val hotReload: HotReloadConfig = HotReloadConfig()
 ) {
     data class WhitelistConfig(
-        /** 白名单模式 */
         val mode: WhitelistMode = WhitelistMode.EMPTY_DENY_ALL,
-        /** IP 列表（支持 CIDR） */
-        val ips: List<String> = listOf("127.0.0.0/8", "::1/128")
+        val ips: List<String> = listOf("127.0.0.0/8", "::1/128"),
+        /** 外部名单文件（相对于配置目录），每行一条 IP/CIDR/域名，# 注释；加载时合并进 ips。 */
+        val files: List<String> = emptyList()
     )
+    data class BlacklistConfig(val enabled: Boolean = false, val ips: List<String> = emptyList())
+    data class LoggingConfig(val debug: Boolean = false, val warnOnce: Boolean = true)
+    /** 清理间隔为分钟，连接超时为秒。 */
+    data class ConnectionTrackerConfig(val cleanupInterval: Int = 5, val timeout: Int = 30)
+    /** 检查间隔为秒。 */
+    data class HotReloadConfig(val enabled: Boolean = true, val checkInterval: Int = 30)
+    enum class WhitelistMode { EMPTY_DENY_ALL, EMPTY_ALLOW_ALL, SOFT_FALLBACK, DISABLED }
 
-    data class BlacklistConfig(
-        /** 是否启用黑名单 */
-        val enabled: Boolean = false,
-        /** IP 列表（支持 CIDR） */
-        val ips: List<String> = emptyList()
-    )
+    fun validate() {
+        require(connectionTracker.cleanupInterval > 0) { "connection-tracker.cleanup-interval 必须大于 0" }
+        require(connectionTracker.timeout > 0) { "connection-tracker.timeout 必须大于 0" }
+        require(hotReload.checkInterval > 0) { "hot-reload.check-interval 必须大于 0" }
+    }
 
-    data class LoggingConfig(
-        /** 调试模式 */
-        val debug: Boolean = false,
-        /** 相同 IP 只警告一次 */
-        val warnOnce: Boolean = true
-    )
-
-    data class ConnectionTrackerConfig(
-        /** 清理间隔（分钟） */
-        val cleanupInterval: Int = 5,
-        /** 连接超时时间（秒） */
-        val timeout: Int = 30
-    )
-
-    data class HotReloadConfig(
-        /** 是否启用配置热重载 */
-        val enabled: Boolean = true,
-        /** 检查间隔（秒） */
-        val checkInterval: Int = 30
-    )
-
-    enum class WhitelistMode {
-        /** 空列表时拒绝所有 HAProxy 连接 */
-        EMPTY_DENY_ALL,
-        /** 空列表时允许所有 HAProxy 连接 */
-        EMPTY_ALLOW_ALL,
-        /** 完全禁用白名单检查 */
-        DISABLED
+    fun save(path: Path): String {
+        val values = linkedMapOf(
+            "whitelist" to mapOf(
+                "mode" to whitelist.mode.name,
+                "ips" to whitelist.ips,
+                // 仅在用户配置了外部文件时写出，避免默认配置携带空键。
+                "files" to whitelist.files
+            ),
+            "blacklist" to mapOf("enabled" to blacklist.enabled, "ips" to blacklist.ips),
+            "logging" to mapOf("debug" to logging.debug, "warn-once" to logging.warnOnce),
+            "connection-tracker" to mapOf("cleanup-interval" to connectionTracker.cleanupInterval, "timeout" to connectionTracker.timeout),
+            "hot-reload" to mapOf("enabled" to hotReload.enabled, "check-interval" to hotReload.checkInterval)
+        )
+        val content = Yaml().dump(values)
+        writeAtomically(path, content)
+        return fingerprint(content.toByteArray(StandardCharsets.UTF_8))
     }
 
     companion object {
+        internal fun fingerprint(path: Path): String = fingerprint(Files.readAllBytes(path))
+
+        private fun fingerprint(bytes: ByteArray): String =
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
         @JvmStatic
         fun load(path: Path): Config {
-            Files.createDirectories(path.parent)
-
-            if (!Files.exists(path)) {
-                saveDefault(path)
-            }
-
+            Files.createDirectories(path.toAbsolutePath().parent)
+            if (!Files.exists(path)) writeAtomically(path, DEFAULT_CONFIG)
             return try {
-                val yaml = Yaml()
-                Files.newInputStream(path).use { inputStream ->
-                    val map: Map<String, Any> = yaml.load(inputStream) ?: emptyMap()
-                    parseConfig(map)
-                }
+                val options = LoaderOptions().apply { isAllowDuplicateKeys = false }
+                val yaml = Yaml(SafeConstructor(options))
+                val values: Any? = Files.newBufferedReader(path, StandardCharsets.UTF_8).use { yaml.load<Any>(it) }
+                parseConfig(values, path).also { it.validate() }
             } catch (e: Exception) {
                 throw IOException("无法加载配置文件: ${e.message}", e)
             }
         }
 
-        private fun saveDefault(path: Path) {
-            val content = """# HAProxyReduce 配置文件
-# 此插件同时支持代理和直连连接
-
-whitelist:
-  # 白名单模式:
-  # - EMPTY_DENY_ALL: 空列表时拒绝所有 HAProxy 连接（使用原始IP，不解析协议）
-  # - EMPTY_ALLOW_ALL: 空列表时允许所有 HAProxy 连接（解析所有代理协议）
-  # - DISABLED: 完全禁用白名单检查，允许所有连接
-  mode: "EMPTY_DENY_ALL"
-
-  # IP 白名单列表（支持 CIDR 格式，如 192.168.1.0/24）
-  # 注意：只在 mode 不为 DISABLED 时生效
-  ips:
-    - "127.0.0.0/8"      # 本地回环
-    - "::1/128"          # IPv6 本地回环
-    # - "10.0.0.0/8"     # 私有网络示例
-    # - "172.16.0.0/12"  # 私有网络示例
-    # - "192.168.0.0/16" # 私有网络示例
-
-blacklist:
-  # 是否启用黑名单（优先级高于白名单）
-  enabled: false
-
-  # IP 黑名单列表（支持 CIDR 格式）
-  # 黑名单中的 IP 将被拒绝 HAProxy 协议解析
-  ips:
-    # - "192.168.1.100/32"  # 单个IP示例
-    # - "10.0.0.0/8"        # 网络段示例
-
-logging:
-  # 是否启用调试日志（输出详细连接信息）
-  debug: false
-  # 是否对同一 IP 只警告一次（避免日志刷屏）
-  warn-once: true
-
-connection-tracker:
-  # 清理间隔（分钟）
-  cleanup-interval: 5
-  # 待处理连接超时时间（秒）
-  timeout: 30
-
-hot-reload:
-  # 是否启用配置热重载（修改配置后自动生效，无需重启服务器）
-  enabled: true
-  # 配置检查间隔（秒）
-  check-interval: 30
-"""
-            Files.write(path, content.toByteArray(StandardCharsets.UTF_8))
+        /**
+         * 解析 whitelist.files 引用的外部名单文件，把每行条目合并进白名单。
+         * 相对路径基于配置文件所在目录解析；文件缺失按无效配置处理（沿用保留旧配置的重载语义）。
+         */
+        private fun parseConfig(value: Any?, configPath: Path): Config {
+            val parsed = parseConfigSections(value)
+            if (parsed.whitelist.files.isEmpty()) return parsed
+            val baseDir = configPath.toAbsolutePath().parent
+            val fromFiles = parsed.whitelist.files.flatMap { file ->
+                val target = baseDir.resolve(file).normalize()
+                require(Files.exists(target)) { "whitelist.files 引用的文件不存在: $file" }
+                Files.newBufferedReader(target, StandardCharsets.UTF_8).useLines { lines ->
+                    lines.map { it.substringBefore('#').trim() }
+                        .filter { it.isNotEmpty() }
+                        .toList()
+                }
+            }
+            return parsed.copy(whitelist = parsed.whitelist.copy(ips = parsed.whitelist.ips + fromFiles))
         }
 
-        @Suppress("UNCHECKED_CAST")
-        private fun parseConfig(map: Map<String, Any>): Config {
-            val whitelistMap = map["whitelist"] as? Map<String, Any> ?: emptyMap()
-            val blacklistMap = map["blacklist"] as? Map<String, Any> ?: emptyMap()
-            val loggingMap = map["logging"] as? Map<String, Any> ?: emptyMap()
-            val trackerMap = map["connection-tracker"] as? Map<String, Any> ?: emptyMap()
-            val hotReloadMap = map["hot-reload"] as? Map<String, Any> ?: emptyMap()
-
-            val modeStr = (whitelistMap["mode"] as? String)?.uppercase() ?: "EMPTY_DENY_ALL"
-            val mode = try {
-                WhitelistMode.valueOf(modeStr)
-            } catch (e: IllegalArgumentException) {
-                WhitelistMode.EMPTY_DENY_ALL
+        private fun writeAtomically(path: Path, content: String) {
+            val absolute = path.toAbsolutePath()
+            Files.createDirectories(absolute.parent)
+            val temporary = Files.createTempFile(absolute.parent, ".haproxyreduce-", ".tmp")
+            try {
+                Files.writeString(temporary, content, StandardCharsets.UTF_8)
+                try {
+                    Files.move(temporary, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(temporary, absolute, StandardCopyOption.REPLACE_EXISTING)
+                }
+            } finally {
+                Files.deleteIfExists(temporary)
             }
+        }
 
+        private fun parseConfigSections(value: Any?): Config {
+            val root = section(value, "配置根节点")
+            val whitelist = section(root["whitelist"], "whitelist")
+            val blacklist = section(root["blacklist"], "blacklist")
+            val logging = section(root["logging"], "logging")
+            val tracker = section(root.alias("connection-tracker", "connectionTracker"), "connection-tracker")
+            val hotReload = section(root.alias("hot-reload", "hotReload"), "hot-reload")
+            val mode = whitelist["mode"]?.let {
+                require(it is String) { "whitelist.mode 必须为字符串" }
+                WhitelistMode.valueOf(it.uppercase())
+            } ?: WhitelistMode.EMPTY_DENY_ALL
             return Config(
-                whitelist = WhitelistConfig(
-                    mode = mode,
-                    ips = (whitelistMap["ips"] as? List<String>) ?: listOf("127.0.0.0/8", "::1/128")
+                WhitelistConfig(
+                    mode,
+                    whitelist.strings("ips", listOf("127.0.0.0/8", "::1/128")),
+                    whitelist.strings("files", emptyList())
                 ),
-                blacklist = BlacklistConfig(
-                    enabled = (blacklistMap["enabled"] as? Boolean) ?: false,
-                    ips = (blacklistMap["ips"] as? List<String>) ?: emptyList()
-                ),
-                logging = LoggingConfig(
-                    debug = (loggingMap["debug"] as? Boolean) ?: false,
-                    warnOnce = (loggingMap["warn-once"] as? Boolean) ?: true
-                ),
-                connectionTracker = ConnectionTrackerConfig(
-                    cleanupInterval = (trackerMap["cleanup-interval"] as? Int) ?: 5,
-                    timeout = (trackerMap["timeout"] as? Int) ?: 30
-                ),
-                hotReload = HotReloadConfig(
-                    enabled = (hotReloadMap["enabled"] as? Boolean) ?: true,
-                    checkInterval = (hotReloadMap["check-interval"] as? Int) ?: 30
-                )
+                BlacklistConfig(blacklist.boolean("enabled", false), blacklist.strings("ips", emptyList())),
+                LoggingConfig(logging.boolean("debug", false), logging.boolean("warn-once", true, "warnOnce")),
+                ConnectionTrackerConfig(tracker.integer("cleanup-interval", 5, "cleanupInterval"), tracker.integer("timeout", 30)),
+                HotReloadConfig(hotReload.boolean("enabled", true), hotReload.integer("check-interval", 30, "checkInterval"))
             )
         }
+
+        private fun section(value: Any?, key: String): Map<*, *> {
+            if (value == null) return emptyMap<Any, Any>()
+            require(value is Map<*, *>) { "$key 必须为映射" }
+            return value
+        }
+
+        private fun Map<*, *>.alias(key: String, legacy: String = key): Any? {
+            require(key == legacy || !containsKey(key) || !containsKey(legacy)) { "$key 与 $legacy 不能同时配置" }
+            return if (containsKey(key)) get(key) else get(legacy)
+        }
+
+        private fun Map<*, *>.boolean(key: String, default: Boolean, legacy: String = key): Boolean {
+            val value = alias(key, legacy) ?: return default
+            require(value is Boolean) { "$key 必须为布尔值" }
+            return value
+        }
+
+        private fun Map<*, *>.integer(key: String, default: Int, legacy: String = key): Int {
+            val value = alias(key, legacy) ?: return default
+            require(value is Int) { "$key 必须为整数" }
+            return value
+        }
+
+        private fun Map<*, *>.strings(key: String, default: List<String>): List<String> {
+            val value = get(key) ?: return default
+            require(value is List<*> && value.all { it is String }) { "$key 必须为字符串列表" }
+            return value.map { it as String }
+        }
+
+        private val DEFAULT_CONFIG = """
+            # HAProxyReduce：普通直连不受黑白名单限制；规则用于信任代理的 PROXY 头。
+            whitelist:
+              # EMPTY_DENY_ALL / EMPTY_ALLOW_ALL / SOFT_FALLBACK / DISABLED
+              # 前两种模式的非空列表均只信任列表中的代理。
+              # SOFT_FALLBACK：名单外发来的 PROXY 头不断连，降级为普通直连处理。
+              mode: EMPTY_DENY_ALL
+              ips:
+                - "127.0.0.0/8"
+                - "::1/128"
+              # 外部名单文件（相对本配置目录），每行一条 IP/CIDR/域名，# 后为注释；
+              # 加载与热重载时合并进白名单，不回写本文件。删除 files 键即可停用。
+              files: []
+            blacklist:
+              # 优先于白名单；非信任来源发送 PROXY 头时关闭连接。
+              enabled: false
+              ips: []
+            logging:
+              debug: false
+              warn-once: true
+            connection-tracker:
+              # 清理间隔（分钟），待处理连接超时（秒）
+              cleanup-interval: 5
+              timeout: 30
+            hot-reload:
+              enabled: true
+              # 检查间隔（秒）；启用状态和间隔可通过手动重载更新。
+              check-interval: 30
+        """.trimIndent() + "\n"
     }
 }

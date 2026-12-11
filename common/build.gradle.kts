@@ -15,10 +15,16 @@ dependencies {
     compileOnly("org.yaml:snakeyaml:$snakeYamlVersion")
     compileOnly("io.netty:netty-codec:$nettyVersion")
     compileOnly("io.netty:netty-codec-haproxy:$nettyVersion")
-    compileOnly("commons-validator:commons-validator:1.7")
     compileOnly("org.bstats:bstats-base:$bstatsBaseVersion")
     compileOnly("org.slf4j:slf4j-api:$slf4jVersion")
     compileOnly(kotlin("stdlib-jdk8"))
+    testImplementation(kotlin("test-junit5"))
+    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.2")
+    testImplementation("org.yaml:snakeyaml:$snakeYamlVersion")
+    testImplementation("io.netty:netty-codec-haproxy:$nettyVersion")
+    testImplementation("org.slf4j:slf4j-api:$slf4jVersion")
+    testRuntimeOnly("org.slf4j:slf4j-simple:$slf4jVersion")
 }
 
 kotlin {

@@ -12,7 +12,7 @@ import java.lang.reflect.Field
 
 class DetectorInitializer(
     private val logger: Logger,
-    private val config: Config,
+    private val configProvider: () -> Config,
     private val delegate: ChannelInitializer<Channel>
 ) : ChannelInitializer<Channel>() {
 
@@ -55,7 +55,7 @@ class DetectorInitializer(
 
         try {
             // 传递 config 给 HAProxyDetectorHandler
-            pipeline.replace(decoder, "haproxy-detector", HAProxyDetectorHandler(logger, config))
+            pipeline.replace(decoder, "haproxy-detector", HAProxyDetectorHandler(logger, configProvider))
             logger.debug(LogMessages.DETECTOR_INJECTION_SUCCESS)
         } catch (e: Exception) {
             logger.error(LogMessages.DECODER_REPLACEMENT_FAILED, e)

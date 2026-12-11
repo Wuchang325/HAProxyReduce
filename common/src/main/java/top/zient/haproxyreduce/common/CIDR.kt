@@ -20,7 +20,7 @@ class CIDR private constructor(val address: InetAddress, val prefix: Int) {
             BigInteger.ZERO
         } else {
             val allOnes = BigInteger.ONE.shiftLeft(totalBits).subtract(BigInteger.ONE)
-            allOnes.shiftRight(totalBits - prefix)
+            allOnes.shiftRight(totalBits - prefix).shiftLeft(totalBits - prefix)
         }
 
         // 计算 network 地址
@@ -50,11 +50,6 @@ class CIDR private constructor(val address: InetAddress, val prefix: Int) {
             if (idx != -1) {
                 val addrPart = cidr.substring(0, idx)
                 require(addrPart.isNotEmpty()) { "无效的CIDR格式: \"$cidr\"" }
-
-                // 域名检查
-                if (addrPart.any { it.isLetter() }) {
-                    throw IllegalArgumentException("域名不能使用CIDR格式: $cidr")
-                }
 
                 require(InetAddressValidator.getInstance().isValid(addrPart)) {
                     "CIDR必须包含有效的IP地址: $addrPart"
