@@ -4,11 +4,6 @@ import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.ChannelHandler
 import io.netty.channel.embedded.EmbeddedChannel
-import io.netty.handler.codec.haproxy.HAProxyCommand
-import io.netty.handler.codec.haproxy.HAProxyMessage
-import io.netty.handler.codec.haproxy.HAProxyMessageEncoder
-import io.netty.handler.codec.haproxy.HAProxyProtocolVersion
-import io.netty.handler.codec.haproxy.HAProxyProxiedProtocol
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
@@ -41,31 +36,55 @@ class HAProxyDetectorTest {
         } finally { channel.finishAndReleaseAll() }
     }
 
+    /** v2 二进制头构造：sig(12) + vercmd + famproto + len(2) + addr(16, TCP4)。 */
+    private fun v2Header(src: String = "192.0.2.42", dst: String = "127.0.0.1", srcPort: Int = 12345, dstPort: Int = 25565): ByteArray {
+        val sig = byteArrayOf(13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10)
+        val addr = ByteArray(16)
+        val srcBytes = java.net.InetAddress.getByName(src).address
+        val dstBytes = java.net.InetAddress.getByName(dst).address
+        srcBytes.copyInto(addr, 0)
+        dstBytes.copyInto(addr, 4)
+        addr[8] = ((srcPort shr 8) and 0xFF).toByte(); addr[9] = (srcPort and 0xFF).toByte()
+        addr[10] = ((dstPort shr 8) and 0xFF).toByte(); addr[11] = (dstPort and 0xFF).toByte()
+        val verCmd = 0x21 // v2 PROXY
+        val famProto = 0x11 // AF_INET TCP
+        val len = 16
+        return sig + byteArrayOf(verCmd.toByte(), famProto.toByte(), ((len shr 8) and 0xFF).toByte(), (len and 0xFF).toByte()) + addr
+    }
+
     @Test
-    fun `both protocol versions decode fragmented headers and preserve following payload`() {
+    fun `both protocol versions parse fragmented headers and preserve following payload`() {
         ProxyAccessControl.load(config)
-        for (version in HAProxyProtocolVersion.values()) {
-            val message = HAProxyMessage(version, HAProxyCommand.PROXY, HAProxyProxiedProtocol.TCP4,
-                "192.0.2.42", "127.0.0.1", 12345, 25565)
-            val encoder = EmbeddedChannel(HAProxyMessageEncoder.INSTANCE)
-            encoder.writeOutbound(message)
-            val bytes = encoder.readOutbound<ByteBuf>()
-            val channel = ClientChannel(HAProxyDetector(logger, { config }), "127.0.0.1")
-            try {
-                while (bytes.isReadable && channel.isOpen) channel.writeInbound(bytes.readRetainedSlice(1))
-                val decoded = channel.readInbound<HAProxyMessage>()
-                try {
-                    assertEquals("192.0.2.42", decoded.sourceAddress())
-                    assertEquals(version, decoded.protocolVersion())
-                } finally { decoded.release() }
-                assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(1, 0))))
-                channel.readInbound<ByteBuf>().release()
-            } finally {
-                bytes.release()
-                encoder.finishAndReleaseAll()
-                channel.finishAndReleaseAll()
+        // v1 文本头分片
+        val v1 = "PROXY TCP4 192.0.2.42 127.0.0.1 12345 25565\r\n".toByteArray(Charsets.US_ASCII)
+        var gotV1: ParsedProxyHeader? = null
+        val channelV1 = ClientChannel(HAProxyDetector(logger, { config }, { gotV1 = it }), "127.0.0.1")
+        try {
+            var i = 0
+            while (i < v1.size && channelV1.isOpen) {
+                channelV1.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(v1[i])))
+                i++
             }
-        }
+            assertEquals("192.0.2.42", gotV1?.sourceAddress)
+            assertTrue(channelV1.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(1, 0))))
+            channelV1.readInbound<ByteBuf>().release()
+        } finally { channelV1.finishAndReleaseAll() }
+
+        // v2 二进制头分片
+        val v2 = v2Header()
+        var gotV2: ParsedProxyHeader? = null
+        val channelV2 = ClientChannel(HAProxyDetector(logger, { config }, { gotV2 = it }), "127.0.0.1")
+        try {
+            var i = 0
+            while (i < v2.size && channelV2.isOpen) {
+                channelV2.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(v2[i])))
+                i++
+            }
+            assertEquals("192.0.2.42", gotV2?.sourceAddress)
+            assertEquals(ProxyVersion.V2, gotV2?.version)
+            assertTrue(channelV2.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(1, 0))))
+            channelV2.readInbound<ByteBuf>().release()
+        } finally { channelV2.finishAndReleaseAll() }
     }
 
     @Test
@@ -75,7 +94,17 @@ class HAProxyDetectorTest {
         try {
             val header = "PROXY TCP4 192.0.2.42 127.0.0.1 12345 25565\r\n".toByteArray(Charsets.US_ASCII)
             assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(header + byteArrayOf(1, 0))))
-            channel.readInbound<HAProxyMessage>().release()
+            val payload = channel.readInbound<ByteBuf>()
+            try { assertEquals(2, payload.readableBytes()) } finally { payload.release() }
+        } finally { channel.finishAndReleaseAll() }
+    }
+
+    @Test
+    fun `v2 coalesced header and payload are forwarded in order`() {
+        ProxyAccessControl.load(config)
+        val channel = ClientChannel(HAProxyDetector(logger, { config }), "127.0.0.1")
+        try {
+            assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(v2Header() + byteArrayOf(1, 0))))
             val payload = channel.readInbound<ByteBuf>()
             try { assertEquals(2, payload.readableBytes()) } finally { payload.release() }
         } finally { channel.finishAndReleaseAll() }
@@ -100,7 +129,7 @@ class HAProxyDetectorTest {
         try {
             val header = "PROXY TCP4 192.0.2.1 127.0.0.1 1 25565\r\n".toByteArray(Charsets.US_ASCII)
             assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(header + byteArrayOf(1, 0))))
-            // 头不解析，但连接保留，原始字节按普通 TCP 转发。
+            // 头不解析，但连接保留，原始字节（含 PROXY 头）按普通 TCP 转发。
             val raw = channel.readInbound<ByteBuf>()
             try {
                 assertEquals(header.size + 2, raw.readableBytes())
@@ -128,11 +157,86 @@ class HAProxyDetectorTest {
         ProxyAccessControl.load(config)
         val channel = ClientChannel(HAProxyDetector(logger, { config }), "192.0.2.42")
         // 只发 "PRO"（部分匹配 V1 前缀）后停止发送；两个空读周期模拟对端静默后关闭。
-        // 第二个 flushInbound 前连接可能已被关闭，用 flush 抛出的 ClosedChannelException 收尾。
         channel.writeInbound(Unpooled.wrappedBuffer("PRO".toByteArray(Charsets.US_ASCII)))
         assertNull(channel.readInbound<Any>())
         runCatching { channel.flushInbound() }
         runCatching { channel.flushInbound() }
         assertFalse(channel.isOpen, "部分前缀等待的连接应在连续空读周期后被关闭")
+    }
+
+    @Test
+    fun `stalled partial v2 prefix is closed after read cycle`() {
+        ProxyAccessControl.load(config)
+        val channel = ClientChannel(HAProxyDetector(logger, { config }), "192.0.2.42")
+        // 只发 v2 签名前 4 字节（部分匹配）
+        channel.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(13, 10, 13, 10)))
+        assertNull(channel.readInbound<Any>())
+        runCatching { channel.flushInbound() }
+        runCatching { channel.flushInbound() }
+        assertFalse(channel.isOpen, "v2 部分前缀等待的连接应在连续空读周期后被关闭")
+    }
+
+    @Test
+    fun `status ping like first byte passes through without touching detector`() {
+        ProxyAccessControl.load(config)
+        val channel = ClientChannel(HAProxyDetector(logger, { config }), "127.0.0.1")
+        try {
+            // 模拟 status ping 的首字节（0x10 长度前缀），非 PROXY 头
+            assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(0x10, 0x00, 0x76, 0x09))))
+            val packet = channel.readInbound<ByteBuf>()
+            try { assertEquals(4, packet.readableBytes()) } finally { packet.release() }
+            assertTrue(channel.isOpen)
+        } finally { channel.finishAndReleaseAll() }
+    }
+
+    @Test
+    fun `header parse callback receives source address`() {
+        ProxyAccessControl.load(config)
+        var received: ParsedProxyHeader? = null
+        val channel = ClientChannel(
+            HAProxyDetector(logger, { config }, { header -> received = header }),
+            "127.0.0.1"
+        )
+        try {
+            channel.writeInbound(Unpooled.wrappedBuffer(v2Header(src = "203.0.113.7", srcPort = 5555) + byteArrayOf(1)))
+            val payload = channel.readInbound<ByteBuf>()
+            try { assertEquals(1, payload.readableBytes()) } finally { payload.release() }
+            assertEquals("203.0.113.7", received?.sourceAddress)
+            assertEquals(5555, received?.sourcePort)
+        } finally { channel.finishAndReleaseAll() }
+    }
+
+    @Test
+    fun `malformed v2 length closes connection`() {
+        ProxyAccessControl.load(config)
+        val channel = ClientChannel(HAProxyDetector(logger, { config }), "127.0.0.1")
+        try {
+            // verCmd=0x21 但声明 len=0xFFFF 而实际只有 16 字节地址块
+            val sig = byteArrayOf(13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10)
+            val evil = sig + byteArrayOf(0x21, 0x11, 0xFF.toByte(), 0xFF.toByte()) + ByteArray(16)
+            channel.writeInbound(Unpooled.wrappedBuffer(evil))
+            // 声明超长但输入不足 → NeedMore 等待；连续两个空读周期后按僵死连接关闭。
+            runCatching { channel.flushInbound() }
+            runCatching { channel.flushInbound() }
+            assertFalse(channel.isOpen, "声明超长但输入不足的 v2 头应按僵死连接关闭")
+        } finally { channel.finishAndReleaseAll() }
+    }
+
+    @Test
+    fun `ipv6 v2 header parses`() {
+        ProxyAccessControl.load(config)
+        val channel = ClientChannel(HAProxyDetector(logger, { config }), "127.0.0.1")
+        try {
+            val sig = byteArrayOf(13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10)
+            val addr = ByteArray(36)
+            java.net.InetAddress.getByName("2001:db8::1").address.copyInto(addr, 0)
+            java.net.InetAddress.getByName("2001:db8::2").address.copyInto(addr, 16)
+            addr[32] = 0x30; addr[33] = 0x39 // 12345
+            addr[34] = 0x63; addr[35] = 0xDD.toByte() // 25565
+            val hdr = sig + byteArrayOf(0x21, 0x21, 0x00, 36) + addr + byteArrayOf(1, 2)
+            assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(hdr)))
+            val payload = channel.readInbound<ByteBuf>()
+            try { assertEquals(2, payload.readableBytes()) } finally { payload.release() }
+        } finally { channel.finishAndReleaseAll() }
     }
 }

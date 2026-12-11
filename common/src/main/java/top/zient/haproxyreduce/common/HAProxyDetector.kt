@@ -4,14 +4,22 @@ import io.netty.buffer.ByteBuf
 import io.netty.channel.ChannelHandler
 import io.netty.channel.ChannelHandlerContext
 import io.netty.handler.codec.ByteToMessageDecoder
-import io.netty.handler.codec.haproxy.HAProxyMessageDecoder
 import org.slf4j.Logger
 
-/** 两个平台共用的协议探测器，按前缀逐字节判断，支持短直连包和分片代理头。 */
+/**
+ * 两个平台共用的协议探测器（v4.0.0 内联解析版）。
+ *
+ * 注入时机：PE UserConnectEvent 后 addFirst，位于 pipeline index 0，抢在任何数据 handler 之前。
+ * 处理流程：
+ * 1. 前缀匹配 PROXY v1（"PROXY "）或 v2（二进制签名）；不匹配即自移除，直连零干扰；
+ * 2. 前缀部分匹配且缓冲不足时等待（分片头），连续两个读周期无新输入视为对端静默并关闭；
+ * 3. 访问控制决定是否解析：名单外来源按 SOFT_FALLBACK 降级直连或断连（黑名单优先）；
+ * 4. 内联解析成功后 skipBytes 剥头，[onHeaderParsed] 回调（连接日志）后剩余字节原样透传。
+ */
 open class HAProxyDetector(
     private val logger: Logger,
     private val configProvider: () -> Config,
-    private val connectionLogger: (() -> ChannelHandler)? = null
+    private val onHeaderParsed: ((ParsedProxyHeader) -> Unit)? = null
 ) : ByteToMessageDecoder() {
     init { isSingleDecode = true }
 
@@ -27,13 +35,15 @@ open class HAProxyDetector(
     override fun decode(ctx: ChannelHandlerContext, input: ByteBuf, out: MutableList<Any>) {
         pendingPrefixWait = false
         if (!input.isReadable) return
-        val v1 = matchesPrefix(input, V1_PREFIX)
-        val v2 = matchesPrefix(input, V2_PREFIX)
-        if (!v1 && !v2) {
+        val isV2 = ProxyHeaderParser.isV2(input)
+        val isV1 = !isV2 && matchesPrefix(input, V1_PREFIX)
+        if (!isV1 && !isV2) {
+            // 直连：首包非 PROXY 头，移除自身，后续字节不再经过本 handler。
             ctx.pipeline().remove(this)
             return
         }
-        if ((v1 && input.readableBytes() < V1_PREFIX.size) || (v2 && input.readableBytes() < V2_PREFIX.size)) {
+        val prefix = if (isV2) V2_SIGNATURE else V1_PREFIX
+        if (input.readableBytes() < prefix.size) {
             pendingPrefixWait = true
             return
         }
@@ -41,29 +51,36 @@ open class HAProxyDetector(
         val config = configProvider()
         val remote = ctx.channel().remoteAddress()
         if (!ProxyAccessControl.shouldParse(remote)) {
+            ProxyAccessControl.getWarningFor(remote, config)?.let(logger::warn)
             // SOFT_FALLBACK：名单外来源不解析头，降级为普通直连放行（黑名单仍断连）。
             if (ProxyAccessControl.shouldSoftFallback(remote)) {
-                ProxyAccessControl.getWarningFor(remote, config)?.let(logger::warn)
                 ctx.pipeline().remove(this)
                 return
             }
-            ProxyAccessControl.getWarningFor(remote, config)?.let(logger::warn)
             // 不向 Minecraft 解码器传递未受信任的 PROXY 头。
             input.skipBytes(input.readableBytes())
             ctx.close()
             return
         }
-        try {
-            val pipeline = ctx.pipeline()
-            // 先把解码器放在探测器之后，再移除探测器；累计字节会传给新解码器。
-            pipeline.addAfter(ctx.name(), "haproxy-decoder", HAProxyMessageDecoder())
-            connectionLogger?.let { pipeline.addAfter("haproxy-decoder", "haproxy-logger", it()) }
-            if (config.logging.debug) logger.info(LogMessages.HAPROXY_PROTOCOL_ENABLED, remote)
-            pipeline.remove(this)
-        } catch (e: Exception) {
-            logger.warn(LogMessages.PROXY_DETECTION_EXCEPTION, e)
-            input.skipBytes(input.readableBytes())
-            ctx.close()
+
+        val result = if (isV2) ProxyHeaderParser.parseV2(input) else ProxyHeaderParser.parseV1(input)
+        when (result) {
+            is ProxyHeaderParser.Result.NeedMore -> {
+                pendingPrefixWait = true
+                return
+            }
+            is ProxyHeaderParser.Result.Malformed -> {
+                logger.warn(LogMessages.PROXY_DETECTION_EXCEPTION, result.reason)
+                input.skipBytes(input.readableBytes())
+                ctx.close()
+                return
+            }
+            is ProxyHeaderParser.Result.Ok -> {
+                if (config.logging.debug) logger.info(LogMessages.HAPROXY_PROTOCOL_ENABLED, remote)
+                onHeaderParsed?.invoke(result.header)
+                // 剥头：剩余字节即 MC 流量，由 fireChannelRead 的 super 透传给下游。
+                input.skipBytes(result.headerLength)
+            }
         }
     }
 
@@ -98,6 +115,6 @@ open class HAProxyDetector(
 
     companion object {
         private val V1_PREFIX = "PROXY ".toByteArray(Charsets.US_ASCII)
-        private val V2_PREFIX = byteArrayOf(13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10)
+        private val V2_SIGNATURE = byteArrayOf(13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10)
     }
 }

@@ -53,14 +53,17 @@ object LogMessages {
     const val CONNECTION_RECORDED = "记录连接: {}:{} -> {} (channel: {})"
 
     // 协议检测相关
-    const val PROTOCOL_VERSION = "协议版本: {}"
-    const val PROTOCOL_COMMAND = "命令: {}"
+    const val PROXY_VERSION = "协议版本: {}"
+    const val PROXY_COMMAND = "命令: {}"
     const val SOURCE_ADDRESS = "源地址: {}:{}"
     const val DESTINATION_ADDRESS = "目标地址: {}:{}"
     const val PROXY_CONNECTION_NOT_WHITELISTED = "代理连接未在白名单中: {}"
     const val HAPROXY_PROTOCOL_ENABLED = "HAProxy 协议已启用：{}"
     const val PROXY_DETECTION_EXCEPTION = "HAProxy 协议检测异常"
     const val DETECTION_TIMEOUT = "协议探测等待字节数不足且对端停止发送，关闭连接: {}"
+    const val PE_DEPENDENCY_MISSING = "PacketEvents 未初始化，请确认已安装并启用 packetevents 插件"
+    const val PE_LISTENER_REGISTERED = "PacketEvents 连接钩子注册成功"
+    const val PE_LISTENER_UNREGISTER_FAILED = "PacketEvents 连接钩子注销失败"
 
     // 错误相关
     const val PROXY_PROTOCOL_DETECTION_FAILED = "检测 proxy-protocol 配置失败，尝试备用方法"
