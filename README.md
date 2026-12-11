@@ -4,7 +4,7 @@
 
   <a href="https://github.com/Wuchang325/HAProxyReduce/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-LGPL3.0-green" alt="license"></a>
   <a href="https://github.com/Wuchang325/HAProxyReduce/releases"><img src="https://img.shields.io/github/v/release/Wuchang325/HAProxyReduce" alt="release"></a>
-  <a href="#"><img src="https://img.shields.io/badge/Velocity-3.5.0--SNAPSHOT-blue" alt="Velocity 3.5.0-SNAPSHOT"></a>
+  <a href="#"><img src="https://img.shields.io/badge/Velocity-3.3--4.x-blue" alt="Velocity 3.3-4.x"></a>
   <a href="#"><img src="https://img.shields.io/badge/Paper-1.20.1-green" alt="Paper 1.20.1"></a>
   <a href="#"><img src="https://img.shields.io/badge/Folia-1.20.1-purple" alt="Folia 1.20.1"></a>
   <a href="#"><img src="https://img.shields.io/badge/JDK-21-orange" alt="JDK 21"></a>
@@ -34,7 +34,7 @@ HAProxyReduce 处理 HAProxy 代理协议与直连连接的自动识别，让 Ve
 
 ### 平台依赖
 
-- **Paper / Folia**：建议安装 ProtocolLib 5.1.0+
+- **Paper / Folia**：必须安装并启用与服务端版本兼容的 ProtocolLib；项目使用 5.4.0 API 编译。
 - **Velocity**：无额外依赖
 
 ### 启用代理协议
@@ -74,16 +74,19 @@ blacklist:
   enabled: false
   ips: []
 
-connectionTracker:
-  timeout: 300000
-  cleanupInterval: 30
+connection-tracker:
+  # 待处理连接超时（秒）
+  timeout: 30
+  # 清理间隔（分钟）
+  cleanup-interval: 5
 
-hotReload:
+hot-reload:
   enabled: true
-  checkInterval: 10
+  check-interval: 30
 
 logging:
-  warnOnce: true
+  debug: false
+  warn-once: true
 ```
 
 ### 白名单模式
@@ -93,32 +96,74 @@ logging:
 | `DISABLED` | 关闭白名单，只做 HAProxy 协议检测 |
 | `EMPTY_ALLOW_ALL` | 白名单为空时放行所有；非空时仅放行列表内 IP |
 | `EMPTY_DENY_ALL` | 白名单为空时拒绝所有；非空时仅放行列表内 IP |
+| `SOFT_FALLBACK` | 与 `EMPTY_DENY_ALL` 相同，但名单外来源发送 PROXY 头时不断连，降级为普通直连处理 |
+
+这里的“放行”表示信任来源代理发送的 PROXY 头。普通 Minecraft 直连不受黑白名单限制；非信任来源发送 PROXY 头时会关闭连接（`SOFT_FALLBACK` 模式下降级为直连）。
+
+支持 IPv4、IPv6、CIDR 和域名（域名在启动或重载时解析一次，其解析到的全部地址都会进入名单）。旧版 camelCase 配置键（如 `connectionTracker`、`hotReload`、`warnOnce`）继续兼容，API 保存配置时统一使用上面的 kebab-case 键。同一选项不能同时设置两种拼写。
+
+### 外部名单文件
+
+`whitelist.files` 可引用外部名单文件（相对 `config.yml` 所在目录），每行一条 IP/CIDR/域名，`#` 后为注释，行内注释同样支持：
+
+```yaml
+whitelist:
+  mode: EMPTY_ALLOW_ALL
+  files:
+    - "proxies.txt"
+  ips:
+    - "127.0.0.0/8"
+```
+
+加载与热重载时，文件内的条目会合并进白名单（不回写 `config.yml`）。文件缺失或读取失败按无效配置处理：热重载会保留上一次有效配置，并在日志说明原因。外部程序可独立更新名单文件，插件按热重载间隔自动生效。
 
 ### 黑名单
 
-- 启用后，黑名单 IP 跳过 HAProxy 协议解析
+- 启用后，拒绝黑名单来源发送的 PROXY 头，普通直连仍可使用（`SOFT_FALLBACK` 模式下黑名单同样直接断连，优先级高于软降级）
 - 黑名单优先级高于白名单
 
 ### 热重载
 
-开启后自动监听配置变更，改完保存即生效，无需重启。
+开启后按 `check-interval`（秒）检查配置变更，无需重启。手动重载、自动重载与 API 修改共用同一份配置和访问规则。
+
+修改热重载开关或间隔后，重载会重新设置检查任务；已关闭热重载时需执行 `/haproxyreload` 才能重新启用。Velocity 连接清理使用最新超时设置，新的清理间隔从下一次任务调度起生效。
+
+无效模式、规则、字段类型或非正间隔会导致重载失败，日志会说明原因，并保留上一次有效配置。API 修改名单时会验证规则并原子写入配置文件。
 
 ## 命令
 
-需 OP 权限：
+Paper / Folia 默认授予 OP 权限；Velocity 通过权限系统授予以下节点，控制台默认可执行。
 
-| 命令 | 说明 |
-|------|------|
-| `/haproxyreload` | 手动重载配置 |
-| `/haproxystatus` | 查看状态与统计 |
+| 命令 | 权限节点 | 说明 |
+|------|----------|------|
+| `/haproxyreload` | `haproxyreduce.reload` | 手动重载配置 |
+| `/haproxystatus` | `haproxyreduce.status` | 查看当前配置与名单数量 |
 
 ## 兼容性
 
 - **JDK**：21+
 - **Paper / Folia**：1.20.1+
-- **Velocity**：3.5.0-SNAPSHOT 或兼容版本
+- **Velocity**：发布构建使用 3.3.0-SNAPSHOT API，快照构建使用 3.5.0-SNAPSHOT API
 
 不支持 Spigot、CraftBukkit 等服务端。
+
+插件注入依赖 Velocity / ProtocolLib 内部结构，升级服务端后应验证真实连接；编译通过不代表所有服务端版本均已验证。
+
+## 开发与构建
+
+项目分为 `common`（配置、规则、协议探测和 API）、`velocity` 与 `paper`（平台接入）三个模块。需要 JDK 21，使用仓库中的 Gradle Wrapper：
+
+```powershell
+# 编译、测试并打包两个平台
+.\gradlew.bat build
+
+# 快照构建：切换 Velocity API 并给产物版本添加后缀
+.\gradlew.bat build -PreleaseBuild=false -PversionSuffix=-SNAPSHOT
+```
+
+Linux / macOS 使用 `./gradlew`。可安装产物为 `paper/build/libs/HAProxyReduce-Paper-*.jar` 和 `velocity/build/libs/HAProxyReduce-Velocity-*.jar`。
+
+公共模块包含 CIDR、白名单模式、配置重载及 Netty 连接处理的回归测试。CI 在 `main`、`master` 的推送和 PR 时执行构建，也支持手动选择 release / snapshot；CI 同时运行 Velocity 4.x 兼容性验证轨（JDK 25 编译 velocity-api 4.3.1），推送 `v*` 标签时自动创建 GitHub Release。
 
 ## 问题反馈
 
