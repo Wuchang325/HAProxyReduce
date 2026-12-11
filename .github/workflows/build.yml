@@ -1,9 +1,8 @@
-# .github/workflows/build.yml
 name: 构建项目
 
-# 支持手动触发和推送到main分支时自动触发
+# 支持手动触发、推送和 PR 验证；matrix 同时验证 Velocity 3.3 API 与 4.3 API 编译
 on:
-  workflow_dispatch:  # 手动触发
+  workflow_dispatch:
     inputs:
       buildType:
         description: '构建类型'
@@ -14,20 +13,35 @@ on:
           - release
           - snapshot
   push:
-    branches: [ main ]
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 默认发布构建：Velocity 3.3 API（release）或 3.5 snapshot
+          - name: release
+            velocity: ''
+            java: '21'
+          # Velocity 4.x 兼容性验证：velocity-api 4.x 是 Java 25 字节码，需 JDK 25 + Kotlin 2.3
+          - name: velocity4
+            velocity: '-PvelocityVerificationApi=4.3.1'
+            java: '25'
 
+    name: Build (${{ matrix.name }})
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
 
-      - name: 设置JDK 21
+      - name: 设置JDK ${{ matrix.java }}
         uses: actions/setup-java@v4
         with:
-          java-version: '21'
+          java-version: '${{ matrix.java }}'
           distribution: 'temurin'
           cache: gradle
 
@@ -36,22 +50,44 @@ jobs:
 
       - name: 构建项目
         run: |
-          if [ "${{ github.event.inputs.buildType }}" = "snapshot" ]; then
-            ./gradlew build -PversionSuffix=-SNAPSHOT
+          if [ "${{ github.event.inputs.buildType }}" = "snapshot" ] && [ "${{ matrix.name }}" = "release" ]; then
+            ./gradlew build -PreleaseBuild=false -PversionSuffix=-SNAPSHOT ${{ matrix.velocity }}
           else
-            ./gradlew build
+            ./gradlew build ${{ matrix.velocity }}
           fi
 
       - name: 收集构建产物
+        if: matrix.name == 'release'
         run: |
           mkdir -p build-artifacts
-          cp paper/build/libs/*.jar build-artifacts/
-          cp velocity/build/libs/*.jar build-artifacts/
+          cp paper/build/libs/HAProxyReduce-Paper-*.jar build-artifacts/
+          cp velocity/build/libs/HAProxyReduce-Velocity-*.jar build-artifacts/
           ls -l build-artifacts/
 
       - name: 上传构建产物
+        if: matrix.name == 'release'
         uses: actions/upload-artifact@v4
         with:
           name: haproxy-reduce-builds
           path: build-artifacts/*.jar
           retention-days: 14
+
+  release:
+    # 仅 tag 推送时走发布流程；产物即 release 矩阵的构建结果
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: haproxy-reduce-builds
+          path: build-artifacts
+
+      - name: 创建 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build-artifacts/*.jar
+          generate_release_notes: true
