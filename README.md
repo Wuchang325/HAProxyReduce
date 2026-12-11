@@ -29,32 +29,20 @@ HAProxyReduce 处理 HAProxy 代理协议与直连连接的自动识别，让 Ve
 ## 安装
 
 1. 从 [Releases](https://github.com/Wuchang325/HAProxyReduce/releases) 下载对应平台的 JAR。
-2. 放入服务端 `plugins/` 目录。
+2. 安装 [PacketEvents](https://github.com/retrooper/packetevents) 2.15.0+（对应平台版本）到 `plugins/` 目录。
 3. 重启服务端。
 
 ### 平台依赖
 
-- **Paper / Folia**：必须安装并启用与服务端版本兼容的 ProtocolLib；项目使用 5.4.0 API 编译。
-- **Velocity**：无额外依赖
+- **Paper / Folia**：必须安装 PacketEvents 2.15.0+（Spigot 版插件）
+- **Velocity**：必须安装 PacketEvents 2.15.0+（Velocity 版插件）
 
 ### 启用代理协议
 
-**Paper / Folia**
+无需在服务端开启任何代理协议选项。HAProxyReduce 通过 PacketEvents 在连接建立最早期注入检测器，自行识别并解析 PROXY v1/v2 头：
 
-编辑 `config/paper-global.yml`：
-
-```yaml
-proxies:
-  proxy-protocol: true
-```
-
-**Velocity**
-
-编辑 `velocity.toml`：
-
-```toml
-haproxy-protocol = true
-```
+- **Paper / Folia**：不需要 `config/paper-global.yml` 中的 `proxy-protocol: true`，保持关闭即可
+- **Velocity**：不需要 `velocity.toml` 中的 `haproxy-protocol = true`，保持关闭即可
 
 ## 配置
 
@@ -142,12 +130,13 @@ Paper / Folia 默认授予 OP 权限；Velocity 通过权限系统授予以下�
 ## 兼容性
 
 - **JDK**：21+
-- **Paper / Folia**：1.20.1+
-- **Velocity**：发布构建使用 3.3.0-SNAPSHOT API，快照构建使用 3.5.0-SNAPSHOT API
+- **PacketEvents**：2.15.0+
+- **Paper / Folia**：1.20.1+（三平台实测覆盖 Paper 26.4 / Folia 1.21.11）
+- **Velocity**：发布构建使用 3.3.0-SNAPSHOT API，快照构建使用 3.5.0-SNAPSHOT API（4.x 实测覆盖 Velocity 4.1.1）；CI 另有 Velocity 4.x 验证轨
 
 不支持 Spigot、CraftBukkit 等服务端。
 
-插件注入依赖 Velocity / ProtocolLib 内部结构，升级服务端后应验证真实连接；编译通过不代表所有服务端版本均已验证。
+注入通过 PacketEvents 公开事件 API（UserConnectEvent）完成，不依赖 ProtocolLib 或 Velocity 内部结构；升级服务端后仍应验证真实连接。
 
 ## 开发与构建
 
