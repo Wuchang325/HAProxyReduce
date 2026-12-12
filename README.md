@@ -1,52 +1,65 @@
 <div align="center">
-  <h1>HAProxyReduce</h1>
-  <p>一款 Minecraft 服务器插件，为 Velocity 与 Paper/Folia 提供 HAProxy 代理协议支持。</p>
 
-  <a href="https://github.com/Wuchang325/HAProxyReduce/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-LGPL3.0-green" alt="license"></a>
-  <a href="https://github.com/Wuchang325/HAProxyReduce/releases"><img src="https://img.shields.io/github/v/release/Wuchang325/HAProxyReduce" alt="release"></a>
-  <a href="#"><img src="https://img.shields.io/badge/Velocity-3.3--4.x-blue" alt="Velocity 3.3-4.x"></a>
-  <a href="#"><img src="https://img.shields.io/badge/Paper-1.20.1-green" alt="Paper 1.20.1"></a>
-  <a href="#"><img src="https://img.shields.io/badge/Folia-1.20.1-purple" alt="Folia 1.20.1"></a>
-  <a href="#"><img src="https://img.shields.io/badge/JDK-21-orange" alt="JDK 21"></a>
-  <a href="#"><img src="https://img.shields.io/badge/Kotlin-2.2.0-red" alt="Kotlin 2.2.0"></a>
-  <a href="#"><img src="https://img.shields.io/badge/bStats-3.0.2-blue" alt="bStats-3.0.2"></a>
+# HAProxyReduce
+
+**简体中文**
+
+**一款让 Velocity 与 Paper/Folia 服务端正确识别 HAProxy 代理协议、获取玩家真实 IP 的插件，自动区分代理连接与直连。**
+
+*Identify HAProxy PROXY protocol connections on Velocity and Paper/Folia, so your server always sees the player's real IP.*
+
+[![Release](https://img.shields.io/github/v/release/Wuchang325/HAProxyReduce?style=flat-square&label=Release&color=40c9c0)](https://github.com/Wuchang325/HAProxyReduce/releases)
+[![Stars](https://img.shields.io/github/stars/Wuchang325/HAProxyReduce?style=flat-square&label=Stars&color=f0b429)](https://github.com/Wuchang325/HAProxyReduce/stargazers)
+[![License](https://img.shields.io/badge/License-LGPL--3.0-3fb950?style=flat-square)](./LICENSE)
+[![Platform](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Velocity%20%7C%20Paper%20%7C%20Folia-64748b?style=flat-square)](https://github.com/Wuchang325/HAProxyReduce/releases)
+
+<br>
+
+[![下载](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-GitHub%20Releases-3b82c4?style=for-the-badge)](https://github.com/Wuchang325/HAProxyReduce/releases)
+[![问题反馈](https://img.shields.io/badge/%E5%8F%8D%E9%A6%88-GitHub%20Issues-8b949e?style=for-the-badge)](https://github.com/Wuchang325/HAProxyReduce/issues)
+
 </div>
 
-## 简介
+---
 
-HAProxyReduce 处理 HAProxy 代理协议与直连连接的自动识别，让 Velocity 和 Paper/Folia 服务端都能正常获取真实客户端 IP。内置访问控制与配置热重载，也提供对外 API 供其他插件集成。
+## 介绍
 
-## 核心功能
+**HAProxyReduce** 处理 HAProxy 代理协议与直连连接的自动识别，让 Velocity 和 Paper/Folia 服务端都能获取玩家真实 IP。内置白名单 / 黑名单访问控制与配置热重载，也提供对外 API 供其他插件集成。
 
-- 支持 Velocity 与 Paper/Folia 双平台
-- 自动识别 HAProxy 代理连接与直连
-- 白名单 / 黑名单访问控制
-- 配置热重载，改完即生效
-- 对外 API，方便其他插件调用
-- 连接日志记录与调试模式
-- 底层基于 Netty，协议处理开销低
+---
 
-## 安装
+## 功能特性
 
-1. 从 [Releases](https://github.com/Wuchang325/HAProxyReduce/releases) 下载对应平台的 JAR。
-2. 安装 [PacketEvents](https://github.com/retrooper/packetevents) 2.15.0+（对应平台版本）到 `plugins/` 目录。
-3. 重启服务端。
+- **自动识别**：通过 PacketEvents 在连接最早期注入检测器，自动区分代理连接与普通直连，服务端无需开启任何代理协议选项。
+- **访问控制**：白名单 / 黑名单四种模式，支持 IPv4、IPv6、CIDR 与域名，可按需信任上游代理。
+- **配置热重载**：修改配置后自动生效，无需重启服务端。
+- **外部名单文件**：名单可引用独立文件，方便外部程序（如自动化面板）更新代理列表。
+- **对外 API**：提供连接查询与配置修改接口，方便其他插件集成。
+- **连接日志**：记录代理连接的真实来源，支持调试模式输出详细信息。
 
-### 平台依赖
+---
 
-- **Paper / Folia**：必须安装 PacketEvents 2.15.0+（Spigot 版插件）
-- **Velocity**：必须安装 PacketEvents 2.15.0+（Velocity 版插件）
+## 快速开始
 
-### 启用代理协议
+1. 从 [Releases](https://github.com/Wuchang325/HAProxyReduce/releases) 下载对应平台的 JAR，与 [PacketEvents](https://github.com/retrooper/packetevents/releases) 2.15.0+（注意选择与平台匹配的版本）一起放入 `plugins/` 目录。
+2. 重启服务端，插件会在 `plugins/HAProxyReduce/` 生成默认配置。
+3. 按需修改 `config.yml` 中的白名单模式与名单，保存后自动重载。
 
-无需在服务端开启任何代理协议选项。HAProxyReduce 通过 PacketEvents 在连接建立最早期注入检测器，自行识别并解析 PROXY v1/v2 头：
+> 详细的配置说明与常见用法见下方「配置」章节。
+
+---
+
+## 工作原理
+
+HAProxyReduce 通过 PacketEvents 公开的 `UserConnectEvent` 在连接建立最早期注入 Netty 检测器，自行识别并解析 PROXY v1/v2 头，剥离后把真实客户端地址交给服务端：
 
 - **Paper / Folia**：不需要 `config/paper-global.yml` 中的 `proxy-protocol: true`，保持关闭即可
 - **Velocity**：不需要 `velocity.toml` 中的 `haproxy-protocol = true`，保持关闭即可
 
-## 配置
 
-首次启动后，在 `plugins/HAProxyReduce/` 生成 `config.yml`。
+---
+
+## 配置
 
 ### 示例
 
@@ -127,44 +140,43 @@ Paper / Folia 默认授予 OP 权限；Velocity 通过权限系统授予以下�
 | `/haproxyreload` | `haproxyreduce.reload` | 手动重载配置 |
 | `/haproxystatus` | `haproxyreduce.status` | 查看当前配置与名单数量 |
 
+---
+
 ## 兼容性
 
-- **JDK**：21+
 - **PacketEvents**：2.15.0+
-- **Paper / Folia**：1.20.1+（三平台实测覆盖 Paper 26.4 / Folia 1.21.11）
-- **Velocity**：发布构建使用 3.3.0-SNAPSHOT API，快照构建使用 3.5.0-SNAPSHOT API（4.x 实测覆盖 Velocity 4.1.1）；CI 另有 Velocity 4.x 验证轨
+- **Paper / Folia**：1.20.1+
+- **Velocity**：3.3+
+- **JDK**：21+
 
-不支持 Spigot、CraftBukkit 等服务端。
+不支持 Spigot、CraftBukkit 等服务端。升级服务端后仍建议验证一次真实连接。
 
-注入通过 PacketEvents 公开事件 API（UserConnectEvent）完成，不依赖 ProtocolLib 或 Velocity 内部结构；升级服务端后仍应验证真实连接。
+---
 
-## 开发与构建
+## 参与贡献
 
-项目分为 `common`（配置、规则、协议探测和 API）、`velocity` 与 `paper`（平台接入）三个模块。需要 JDK 21，使用仓库中的 Gradle Wrapper：
-
-```powershell
-# 编译、测试并打包两个平台
-.\gradlew.bat build
-
-# 快照构建：切换 Velocity API 并给产物版本添加后缀
-.\gradlew.bat build -PreleaseBuild=false -PversionSuffix=-SNAPSHOT
-```
-
-Linux / macOS 使用 `./gradlew`。可安装产物为 `paper/build/libs/HAProxyReduce-Paper-*.jar` 和 `velocity/build/libs/HAProxyReduce-Velocity-*.jar`。
-
-公共模块包含 CIDR、白名单模式、配置重载及 Netty 连接处理的回归测试。CI 在 `main`、`master` 的推送和 PR 时执行构建，也支持手动选择 release / snapshot；CI 同时运行 Velocity 4.x 兼容性验证轨（JDK 25 编译 velocity-api 4.3.1），推送 `v*` 标签时自动创建 GitHub Release。
-
-## 问题反馈
-
-提交 Issue 时建议附上：
+欢迎反馈问题与提交 PR。提交 Issue 时建议附上：
 
 - 服务端平台与版本
 - 插件版本
-- 完整错误日志
-- 配置文件内容
+- 完整错误日志与配置文件内容
 - 重现步骤
 
-## bStats 统计
+### 从源码构建
+
+项目分为 `common`（配置、规则、协议探测和 API）、`velocity` 与 `paper`（平台接入）三个模块，需要 JDK 21：
+
+```bash
+git clone https://github.com/Wuchang325/HAProxyReduce.git
+cd HAProxyReduce
+./gradlew build          # Windows 使用 gradlew.bat
+```
+
+可安装产物为 `paper/build/libs/HAProxyReduce-Paper-*.jar` 和 `velocity/build/libs/HAProxyReduce-Velocity-*.jar`。快照构建追加 `-PreleaseBuild=false -PversionSuffix=-SNAPSHOT`。
+
+公共模块包含 CIDR、白名单模式、配置重载及 Netty 连接处理的回归测试。CI 在 `main`、`master` 的推送和 PR 时执行构建，同时运行 Velocity 4.x 兼容性验证轨（JDK 25 编译 velocity-api 4.3.1）；推送 `v*` 标签时自动创建 GitHub Release。
+
+## 统计
 
 Paper / Folia 平台：
 ![bStats Bukkit](https://bstats.org/signatures/bukkit/HAProxyReduce.svg)
@@ -172,6 +184,16 @@ Paper / Folia 平台：
 Velocity 平台：
 ![bStats Velocity](https://bstats.org/signatures/velocity/HAProxyReduce.svg)
 
-## 星星
+---
 
-[![Stargazers over time](https://starchart.cc/Wuchang325/HAProxyReduce.svg?variant=adaptive)](https://starchart.cc/Wuchang325/HAProxyReduce)
+## 许可证
+
+本项目基于 [GNU Lesser General Public License v3.0](./LICENSE) 开源。运行时依赖的 [PacketEvents](https://github.com/retrooper/packetevents)（GPL-3.0）作为独立插件由用户自行安装，不随本插件分发。
+
+<div align="center">
+
+**HAProxyReduce** · Wuchang325
+
+Copyright © 2026 Wuchang325
+
+</div>
