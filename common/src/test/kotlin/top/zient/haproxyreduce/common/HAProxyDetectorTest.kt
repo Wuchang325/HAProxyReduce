@@ -42,9 +42,10 @@ class HAProxyDetectorTest {
         val addr = ByteArray(16)
         val srcBytes = java.net.InetAddress.getByName(src).address
         val dstBytes = java.net.InetAddress.getByName(dst).address
+        // PROXY v2 标准地址块: src(4) + srcPort(2) + dst(4) + dstPort(2)
         srcBytes.copyInto(addr, 0)
-        dstBytes.copyInto(addr, 4)
-        addr[8] = ((srcPort shr 8) and 0xFF).toByte(); addr[9] = (srcPort and 0xFF).toByte()
+        addr[4] = ((srcPort shr 8) and 0xFF).toByte(); addr[5] = (srcPort and 0xFF).toByte()
+        dstBytes.copyInto(addr, 6)
         addr[10] = ((dstPort shr 8) and 0xFF).toByte(); addr[11] = (dstPort and 0xFF).toByte()
         val verCmd = 0x21 // v2 PROXY
         val famProto = 0x11 // AF_INET TCP
@@ -81,6 +82,9 @@ class HAProxyDetectorTest {
                 i++
             }
             assertEquals("192.0.2.42", gotV2?.sourceAddress)
+            assertEquals(12345, gotV2?.sourcePort)
+            assertEquals("127.0.0.1", gotV2?.destinationAddress)
+            assertEquals(25565, gotV2?.destinationPort)
             assertEquals(ProxyVersion.V2, gotV2?.version)
             assertTrue(channelV2.writeInbound(Unpooled.wrappedBuffer(byteArrayOf(1, 0))))
             channelV2.readInbound<ByteBuf>().release()
@@ -225,18 +229,23 @@ class HAProxyDetectorTest {
     @Test
     fun `ipv6 v2 header parses`() {
         ProxyAccessControl.load(config)
-        val channel = ClientChannel(HAProxyDetector(logger, { config }), "127.0.0.1")
+        var got: ParsedProxyHeader? = null
+        val channel = ClientChannel(HAProxyDetector(logger, { config }, { got = it }), "127.0.0.1")
         try {
             val sig = byteArrayOf(13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10)
             val addr = ByteArray(36)
             java.net.InetAddress.getByName("2001:db8::1").address.copyInto(addr, 0)
-            java.net.InetAddress.getByName("2001:db8::2").address.copyInto(addr, 16)
-            addr[32] = 0x30; addr[33] = 0x39 // 12345
-            addr[34] = 0x63; addr[35] = 0xDD.toByte() // 25565
+            addr[16] = 0x30; addr[17] = 0x39 // srcPort 12345
+            java.net.InetAddress.getByName("2001:db8::2").address.copyInto(addr, 18)
+            addr[34] = 0x63; addr[35] = 0xDD.toByte() // dstPort 25565
             val hdr = sig + byteArrayOf(0x21, 0x21, 0x00, 36) + addr + byteArrayOf(1, 2)
             assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(hdr)))
             val payload = channel.readInbound<ByteBuf>()
             try { assertEquals(2, payload.readableBytes()) } finally { payload.release() }
+            assertEquals("2001:db8:0:0:0:0:0:1", got?.sourceAddress)
+            assertEquals(12345, got?.sourcePort)
+            assertEquals("2001:db8:0:0:0:0:0:2", got?.destinationAddress)
+            assertEquals(25565, got?.destinationPort)
         } finally { channel.finishAndReleaseAll() }
     }
 }

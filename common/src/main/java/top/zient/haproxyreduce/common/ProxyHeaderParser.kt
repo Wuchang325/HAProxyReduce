@@ -125,16 +125,16 @@ object ProxyHeaderParser {
             0x1 -> { // AF_INET（proto 低 4 位：1=STREAM，2=DGRAM）
                 if (len < 12) return Result.Malformed("v2 IPv4 地址块不足: $len")
                 val src = address(input, base + 0, 4) ?: return Result.Malformed("v2 源 IPv4 非法")
-                val dst = address(input, base + 4, 4) ?: return Result.Malformed("v2 目标 IPv4 非法")
-                val srcPort = port(input, base + 8)
+                val srcPort = port(input, base + 4)
+                val dst = address(input, base + 6, 4) ?: return Result.Malformed("v2 目标 IPv4 非法")
                 val dstPort = port(input, base + 10)
                 ParsedProxyHeader(ProxyVersion.V2, command, src.hostAddress, srcPort, dst.hostAddress, dstPort)
             }
             0x2 -> { // AF_INET6
                 if (len < 36) return Result.Malformed("v2 IPv6 地址块不足: $len")
                 val src = address(input, base + 0, 16) ?: return Result.Malformed("v2 源 IPv6 非法")
-                val dst = address(input, base + 16, 16) ?: return Result.Malformed("v2 目标 IPv6 非法")
-                val srcPort = port(input, base + 32)
+                val srcPort = port(input, base + 16)
+                val dst = address(input, base + 18, 16) ?: return Result.Malformed("v2 目标 IPv6 非法")
                 val dstPort = port(input, base + 34)
                 ParsedProxyHeader(ProxyVersion.V2, command, src.hostAddress, srcPort, dst.hostAddress, dstPort)
             }
