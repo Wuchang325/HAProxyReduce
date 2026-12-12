@@ -1,6 +1,6 @@
 name: 构建项目
 
-# 支持手动触发、推送和 PR 验证；matrix 同时验证 Velocity 3.3 API 与 4.3 API 编译
+# 完整构建仅由 v* 标签或手动触发；main 分支推送与 PR 不运行构建（见 AGENTS.md 第 5 节）
 on:
   workflow_dispatch:
     inputs:
@@ -13,10 +13,7 @@ on:
           - release
           - snapshot
   push:
-    branches: [ main ]
     tags: [ 'v*' ]
-  pull_request:
-    branches: [ main ]
 
 jobs:
   build:
